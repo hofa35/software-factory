@@ -263,6 +263,14 @@ test("Abnahme bleibt immer bei Claude, auch wenn sie in phases steht", () => {
   assert.equal(a.via, "claude");
 });
 
+test("OpenRouter: Denkstufe wird als CLAUDE_CODE_EFFORT_LEVEL übergeben, sonst nicht", () => {
+  const mit = agentFor(cfg({ openrouter: { ...OR, effort: "high" } }), "build", ["einfach"], envBoth);
+  assert.equal(mit.env.CLAUDE_CODE_EFFORT_LEVEL, "high");
+  assert.ok(agentEnvArgs(mit).includes("CLAUDE_CODE_EFFORT_LEVEL"));
+  const ohne = agentFor(cfg({ openrouter: OR }), "build", ["einfach"], envBoth);
+  assert.equal(ohne.env.CLAUDE_CODE_EFFORT_LEVEL, undefined);
+});
+
 test("Ohne Label, ohne Key oder ohne openrouter-Eintrag → Claude", () => {
   assert.equal(agentFor(cfg({ openrouter: OR }), "build", ["factory"], envBoth).via, "claude");
   assert.equal(agentFor(cfg({ openrouter: OR }), "build", ["einfach"], envClaude).via, "claude");
