@@ -1,0 +1,48 @@
+# Modell je Rolle, OpenRouter und Kern-Begrenzung
+
+Erweiterung dieser Kopie der Factory. Alles ist **aus**, solange nichts in `/etc/software-factory/config.json` steht.
+Nach jeder Änderung: `systemctl restart software-factory`.
+
+## Modell je Rolle
+
+```json
+"model": "opus",
+"models": { "check": "sonnet", "build": "opus", "accept": "sonnet", "improve": "sonnet" }
+```
+
+Fehlt eine Rolle unter `models`, gilt `model`. Rollen: `check` (Prüfung), `build` (Bau), `accept` (Abnahme), `improve` (Verbesserungs-Lauf).
+
+## Kleine Aufgaben über OpenRouter
+
+```json
+"openrouter": { "model": "z-ai/glm-4.6", "label": "einfach", "phases": ["check", "build"] }
+```
+
+- Ein Issue mit den Labels `factory` **und** `einfach` wird in Prüfung und Bau über OpenRouter bearbeitet.
+- Die **Abnahme läuft immer mit Claude**, auch wenn `accept` unter `phases` steht. So bleibt die unabhängige Kontrolle gleich streng.
+- Ohne Label `einfach`, ohne `openrouter.model` oder ohne Key läuft alles wie bisher mit Claude.
+- Technisch: Claude Code im Container spricht über die Anthropic-kompatible Schnittstelle von OpenRouter
+  (`ANTHROPIC_BASE_URL=https://openrouter.ai/api`, Key als `ANTHROPIC_AUTH_TOKEN`). Der Claude-Login wird in diesen Läufen nicht in den Container gegeben.
+- Grenzen: OpenRouter sichert den Betrieb mit Claude Code nur für Claude-Modelle zu. Andere Modelle scheitern bei langen Aufgaben häufiger.
+  Deshalb nur für wirklich kleine Aufgaben. Ob es sich lohnt, zeigt `factory-stats` (das Modell steht in jeder Zeile von `metrics.jsonl`).
+- Bei OpenRouter für den Key ein **Ausgabenlimit** setzen und Anbieter ausschließen, die Daten zum Training nutzen.
+
+**Key eintragen** (auf dem Server, Zeile für Zeile; der Key ist beim Einfügen sichtbar, danach wird der Bildschirm gelöscht):
+
+```bash
+read -r -d '#' K
+```
+Key einfügen, dann die Taste `#` drücken (kein Enter nötig). Dann:
+```bash
+sed -i '/^OPENROUTER_API_KEY=/d' /etc/software-factory/secrets.env; echo "OPENROUTER_API_KEY=$(echo $K | tr -d ' \r\n')" >> /etc/software-factory/secrets.env; unset K; clear; grep -c '^OPENROUTER_API_KEY=sk-or-' /etc/software-factory/secrets.env
+```
+Es sollte `1` erscheinen.
+
+## Kern-Begrenzung
+
+```json
+"cpus": "1.5"
+```
+
+Begrenzt jeden Agent- und Vorschau-Container auf so viele Rechenkerne. Sinnvoll, wenn auf demselben Server andere Dienste laufen.
+Leer oder fehlend = keine Grenze.

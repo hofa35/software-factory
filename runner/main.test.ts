@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
-  reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
+  reworksSinceApproval, setFactoryLogin, writeJobFile, agentFor, agentEnvArgs, type Config,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
@@ -227,4 +227,49 @@ test("Fehlerkommentar enthält keine Server-Dateien und keine Tokens", async () 
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 1 });
   const posted = calls.map((x) => x.stdin).join("\n");
   assert.ok(!posted.includes("GEHEIM"));
+});
+
+// ---------- Modell je Rolle und OpenRouter ----------
+
+const OR = { model: "z-ai/glm-4.6" };
+const envClaude = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-x" };
+const envBoth = { ...envClaude, OPENROUTER_API_KEY: "sk-or-x" };
+
+test("Ohne Zusatz-Einstellungen gilt model für alle Rollen, mit Claude-Login", () => {
+  const a = agentFor(cfg(), "build", [], envClaude);
+  assert.equal(a.model, "opus"); assert.equal(a.via, "claude");
+  assert.deepEqual(agentEnvArgs(a), ["-e", "CLAUDE_CODE_OAUTH_TOKEN"]);
+});
+
+test("models überschreibt model je Rolle", () => {
+  const c2 = cfg({ models: { check: "sonnet", accept: "sonnet" } });
+  assert.equal(agentFor(c2, "check", [], envClaude).model, "sonnet");
+  assert.equal(agentFor(c2, "build", [], envClaude).model, "opus");
+  assert.equal(agentFor(c2, "accept", [], envClaude).model, "sonnet");
+});
+
+test("Label einfach + Key → OpenRouter, ohne Claude-Login im Container", () => {
+  const a = agentFor(cfg({ openrouter: OR }), "build", ["factory", "einfach"], envBoth);
+  assert.equal(a.via, "openrouter"); assert.equal(a.model, "z-ai/glm-4.6");
+  assert.equal(a.env.ANTHROPIC_BASE_URL, "https://openrouter.ai/api");
+  assert.equal(a.env.ANTHROPIC_AUTH_TOKEN, "sk-or-x");
+  assert.ok(!("CLAUDE_CODE_OAUTH_TOKEN" in a.env));
+  assert.ok(agentEnvArgs(a).includes("ANTHROPIC_API_KEY="));
+  assert.ok(!agentEnvArgs(a).some((x) => x.includes("sk-or-x")));
+});
+
+test("Abnahme bleibt immer bei Claude, auch wenn sie in phases steht", () => {
+  const a = agentFor(cfg({ openrouter: { ...OR, phases: ["check", "build", "accept"] } }), "accept", ["einfach"], envBoth);
+  assert.equal(a.via, "claude");
+});
+
+test("Ohne Label, ohne Key oder ohne openrouter-Eintrag → Claude", () => {
+  assert.equal(agentFor(cfg({ openrouter: OR }), "build", ["factory"], envBoth).via, "claude");
+  assert.equal(agentFor(cfg({ openrouter: OR }), "build", ["einfach"], envClaude).via, "claude");
+  assert.equal(agentFor(cfg(), "build", ["einfach"], envBoth).via, "claude");
+});
+
+test("redact entfernt auch OpenRouter-Keys", () => {
+  assert.ok(!redact("key sk-or-v1-abc123 und OPENROUTER_API_KEY=geheim").includes("abc123"));
+  assert.ok(!redact("OPENROUTER_API_KEY=geheim").includes("geheim"));
 });

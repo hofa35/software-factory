@@ -266,6 +266,9 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 |---|---|---|
 | `maxParallel` | `2` | Wie viele Agent-Läufe gleichzeitig laufen (Prüfung, Entwicklung, Abnahme, Verbesserung), über alle Repos zusammen |
 | `model` | `opus` | Modell für alle Agents |
+| `models` | leer | Modell je Rolle (`check`, `build`, `accept`, `improve`), siehe [modelle-und-openrouter.md](modelle-und-openrouter.md) |
+| `cpus` | leer (keine Grenze) | Rechenkerne pro Container, z. B. `"1.5"` |
+| `openrouter` | aus | Issues mit Label `einfach` über OpenRouter (Abnahme immer Claude), siehe [modelle-und-openrouter.md](modelle-und-openrouter.md) |
 | `jobTimeoutMinutes` | `90` | Danach wird ein Lauf abgebrochen |
 | `containerMemory` | `3g` | Arbeitsspeicher pro Agent-Container |
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
