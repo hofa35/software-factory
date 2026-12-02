@@ -98,13 +98,30 @@ export function issueAufbereiten(repo, i, orLabel) {
   };
 }
 
+// GraphQL zuerst: Die REST-Liste von GitHub hinkt neuen Issues manchmal viele Minuten hinterher.
+const ISSUE_FELDER = "number title url updatedAt labels(first: 30) { nodes { name } }";
+async function issuesGraphql(repo) {
+  const [owner, name] = repo.split("/");
+  const query = `query($o: String!, $n: String!) { repository(owner: $o, name: $n) {
+    offen: issues(labels: ["factory"], states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${ISSUE_FELDER} } }
+    zu: issues(labels: ["factory"], states: CLOSED, first: 3, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${ISSUE_FELDER} } } } }`;
+  const r = await gh("/graphql", "POST", { query, variables: { o: owner, n: name } });
+  if (r.errors?.length || !r.data?.repository) throw new Error(r.errors?.[0]?.message ?? "GraphQL ohne Daten");
+  const umbauen = (i) => ({ number: i.number, title: i.title, html_url: i.url, updated_at: i.updatedAt, labels: i.labels.nodes });
+  return { offen: r.data.repository.offen.nodes.map(umbauen), zu: r.data.repository.zu.nodes.map(umbauen) };
+}
+async function issuesRest(repo) {
+  const offen = (await gh(`/repos/${repo}/issues?labels=factory&state=open&per_page=50`)).filter((i) => !i.pull_request);
+  const zu = (await gh(`/repos/${repo}/issues?labels=factory&state=closed&per_page=3&sort=updated`)).filter((i) => !i.pull_request);
+  return { offen, zu };
+}
+
 async function factoryIssues() {
   const alle = [];
   for (const repo of einst.repos) {
-    const offen = await gh(`/repos/${repo}/issues?labels=factory&state=open&per_page=50`);
-    for (const i of offen) if (!i.pull_request) alle.push(issueAufbereiten(repo, i, einst.openrouterLabel));
-    const zu = await gh(`/repos/${repo}/issues?labels=factory&state=closed&per_page=3&sort=updated`);
-    for (const i of zu) if (!i.pull_request) alle.push({ ...issueAufbereiten(repo, i, einst.openrouterLabel), geschlossen: true });
+    const { offen, zu } = await issuesGraphql(repo).catch(() => issuesRest(repo));
+    for (const i of offen) alle.push(issueAufbereiten(repo, i, einst.openrouterLabel));
+    for (const i of zu) alle.push({ ...issueAufbereiten(repo, i, einst.openrouterLabel), geschlossen: true });
   }
   return alle;
 }
