@@ -25,6 +25,7 @@
   "openrouter": {
     "model": "",
     "label": "einfach",
+    "effort": "",
     "phases": [
       "check",
       "build"

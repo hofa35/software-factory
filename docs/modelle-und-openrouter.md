@@ -46,3 +46,11 @@ Es sollte `1` erscheinen.
 
 Begrenzt jeden Agent- und Vorschau-Container auf so viele Rechenkerne. Sinnvoll, wenn auf demselben Server andere Dienste laufen.
 Leer oder fehlend = keine Grenze.
+
+## Denkstufe für OpenRouter (`openrouter.effort`)
+
+Optional, z. B. `"effort": "high"` (Werte: `low`, `medium`, `high`, `max`). Die Factory gibt den Wert als `CLAUDE_CODE_EFFORT_LEVEL` an den Lauf. Claude Code schickt ihn als `output_config.effort`, OpenRouter übersetzt das in `reasoning.effort`. Ob das Modell die Stufe wirklich nutzt, zeigt die OpenRouter-Aktivität (Spalte Reasoning-Tokens). Leer oder weggelassen = Standard des Modells.
+
+```bash
+cd /etc/software-factory && jq '.openrouter.effort="high"' config.json > c.tmp && mv c.tmp config.json
+```

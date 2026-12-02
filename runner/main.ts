@@ -40,7 +40,7 @@ export type Config = {
    * Aufgaben mit einem bestimmten Label (Standard "einfach") laufen über OpenRouter statt über Claude.
    * Braucht OPENROUTER_API_KEY in secrets.env. Die Abnahme läuft immer mit Claude, auch wenn sie in `phases` steht.
    */
-  openrouter?: { model: string; label?: string; phases?: Phase[]; baseUrl?: string };
+  openrouter?: { model: string; label?: string; phases?: Phase[]; baseUrl?: string; effort?: string };
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
@@ -310,6 +310,8 @@ export function agentFor(cfg: Config, phase: Phase | "improve", labels: string[]
         ANTHROPIC_AUTH_TOKEN: env.OPENROUTER_API_KEY,
         ANTHROPIC_API_KEY: "",
         ANTHROPIC_DEFAULT_HAIKU_MODEL: or!.model,
+        // Denkstufe (low/medium/high/max); Claude Code schickt sie als output_config.effort, OpenRouter macht reasoning.effort daraus
+        ...(or!.effort ? { CLAUDE_CODE_EFFORT_LEVEL: or!.effort } : {}),
       },
     };
   }
