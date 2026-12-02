@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server-Monitor</title>
+<style>
+  :root {
+    --bg: #f5f5f3; --karte: #ffffff; --text: #1d1d1b; --leise: #6b6b66; --linie: #e4e4df;
+    --gruen: #2f9e5b; --gelb: #c98a0b; --rot: #d0453a; --blau: #2f6fd0; --lila: #7a4fd0; --rosa: #c2418a; --orange: #d9741c;
+    --balken: #e9e9e4; --akzent: #2f6fd0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --karte: #1f1f1d; --text: #ededea; --leise: #9a9a94; --linie: #2e2e2b;
+      --gruen: #4cc27a; --gelb: #e0a93a; --rot: #ef6a5e; --blau: #6b9cf0; --lila: #a585f0; --rosa: #e77bb7; --orange: #f0954a;
+      --balken: #2c2c29; --akzent: #6b9cf0;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 13px/1.35 "Segoe UI", system-ui, sans-serif; padding: 10px 10px 54px; -webkit-font-smoothing: antialiased; }
+  h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--leise); margin: 14px 2px 6px; display: flex; align-items: center; gap: 6px; }
+  h2 .zahl { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .karte { background: var(--karte); border: 1px solid var(--linie); border-radius: 10px; padding: 10px 11px; margin-bottom: 6px; }
+  .kopf { display: flex; align-items: center; gap: 8px; padding: 2px 2px 0; }
+  .kopf b { font-size: 15px; }
+  .kopf .zeit { margin-left: auto; color: var(--leise); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .punkt { width: 8px; height: 8px; border-radius: 50%; background: var(--leise); flex: none; }
+  .punkt.ok { background: var(--gruen); } .punkt.warn { background: var(--gelb); } .punkt.fehler { background: var(--rot); }
+  .punkt.puls { animation: puls 1.6s ease-in-out infinite; }
+  @keyframes puls { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .punkt.puls { animation: none; } }
+  .meldung { border-color: color-mix(in srgb, var(--rot) 45%, var(--linie)); color: var(--rot); font-size: 12px; }
+  .meldung.leise { color: var(--leise); border-color: var(--linie); }
+  .cpu { display: flex; align-items: flex-end; gap: 10px; }
+  .gross { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+  .gross small { font-size: 13px; font-weight: 400; color: var(--leise); }
+  .cpu svg { flex: 1; height: 34px; min-width: 0; }
+  .unter { color: var(--leise); font-size: 12px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .wert { display: flex; justify-content: space-between; font-size: 12px; margin-top: 9px; font-variant-numeric: tabular-nums; }
+  .wert span:last-child { color: var(--leise); }
+  .balken { height: 6px; background: var(--balken); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+  .balken i { display: block; height: 100%; background: var(--gruen); border-radius: 3px; transition: width .4s ease; }
+  .balken i.warn { background: var(--gelb); } .balken i.fehler { background: var(--rot); }
+  .zeile { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-variant-numeric: tabular-nums; }
+  .zeile + .zeile { border-top: 1px solid var(--linie); }
+  .zeile .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .zeile .zahlen { color: var(--leise); font-size: 12px; white-space: nowrap; }
+  .job { border-left: 3px solid var(--orange); }
+  .job .titel { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .titel a { color: inherit; text-decoration: none; }
+  .job .titel a:hover { text-decoration: underline; }
+  .etiketten { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--balken); color: var(--text); white-space: nowrap; }
+  .chip.modell { background: color-mix(in srgb, var(--akzent) 16%, transparent); color: var(--akzent); }
+  .chip.or { background: color-mix(in srgb, var(--lila) 18%, transparent); color: var(--lila); }
+  .issue { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 7px 0; }
+  .issue + .issue { border-top: 1px solid var(--linie); }
+  .issue .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .issue .t a { color: inherit; text-decoration: none; } .issue .t a:hover { text-decoration: underline; }
+  .issue .n { color: var(--leise); }
+  .issue .s { grid-column: 1; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--leise); }
+  .issue.zu { opacity: .6; }
+  .st { width: 7px; height: 7px; border-radius: 50%; background: var(--leise); }
+  .st.new { background: var(--leise); } .st.checking, .st.accepting { background: var(--blau); } .st.question { background: var(--gelb); }
+  .st.rejected, .st.failed { background: var(--rot); } .st.approved { background: var(--lila); } .st.working { background: var(--orange); }
+  .st.review { background: var(--rosa); } .st.done { background: var(--gruen); }
+  .schalter { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: inline-flex; border: 1px solid var(--linie); border-radius: 7px; overflow: hidden; }
+  .schalter button { font: inherit; font-size: 11px; border: 0; background: transparent; color: var(--leise); padding: 4px 7px; cursor: pointer; transition: background .15s, color .15s; }
+  .schalter button.an { background: var(--akzent); color: #fff; }
+  .schalter button.an.or { background: var(--lila); }
+  .schalter button:disabled { cursor: default; }
+  .schalter button:not(.an):not(:disabled):hover { background: var(--balken); }
+  .schalter.aus { opacity: .45; }
+  .hinweis { font-size: 11px; color: var(--leise); margin-top: 6px; }
+  details summary { cursor: pointer; list-style: none; }
+  details summary::-webkit-details-marker { display: none; }
+  details summary h2::after { content: "▸"; margin-left: 4px; transition: transform .15s; }
+  details[open] summary h2::after { transform: rotate(90deg); }
+  .fuss { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 6px; padding: 8px 10px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(6px); border-top: 1px solid var(--linie); }
+  .knopf { font: inherit; font-size: 12px; border: 1px solid var(--linie); background: var(--karte); color: var(--text); border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+  .knopf:hover { border-color: var(--leise); }
+  .knopf.haupt { background: var(--akzent); border-color: var(--akzent); color: #fff; }
+  .knopf.rechts { margin-left: auto; }
+  .ebene { position: fixed; inset: 0; background: var(--bg); padding: 12px; overflow: auto; display: none; z-index: 5; }
+  .ebene.offen { display: block; }
+  label { display: block; font-size: 12px; color: var(--leise); margin: 12px 0 4px; }
+  input, textarea { width: 100%; font: inherit; padding: 6px 8px; border: 1px solid var(--linie); border-radius: 7px; background: var(--karte); color: var(--text); }
+  textarea { resize: vertical; min-height: 44px; }
+  .klein { font-size: 11px; color: var(--leise); margin-top: 3px; }
+  .knopfreihe { display: flex; gap: 6px; margin-top: 16px; flex-wrap: wrap; }
+  a { color: var(--akzent); }
+</style>
+</head>
+<body>
+  <div class="kopf"><span class="punkt" id="gesamtPunkt"></span><b>Server</b><span class="zeit" id="zeit">…</span></div>
+  <div id="inhalt"></div>
+
+  <div class="fuss">
+    <button class="knopf" id="knopfEinst">Einstellungen</button>
+    <button class="knopf rechts" id="knopfAus" title="Beendet den Server-Monitor (das Fenster und das Hintergrundprogramm)">Beenden</button>
+  </div>
+
+  <div class="ebene" id="ebene">
+    <div class="kopf"><b>Einstellungen</b></div>
+    <label for="eAdresse">Adresse des Servers (IP)</label>
+    <input id="eAdresse" placeholder="z. B. 123.45.67.89" autocomplete="off">
+    <label for="eSchluessel">Schlüssel des Messfühlers</label>
+    <input id="eSchluessel" type="password" autocomplete="off">
+    <div class="klein" id="kSchluessel"></div>
+    <label for="eGithub">GitHub-Schlüssel (nur Issues lesen und Etiketten setzen)</label>
+    <input id="eGithub" type="password" autocomplete="off">
+    <div class="klein" id="kGithub"></div>
+    <label for="eRepos">Repos der Factory (eins pro Zeile)</label>
+    <textarea id="eRepos"></textarea>
+    <div class="knopfreihe">
+      <button class="knopf haupt" id="eSpeichern">Speichern</button>
+      <button class="knopf" id="eAbbrechen">Abbrechen</button>
+      <button class="knopf rechts" id="eZert" title="Nur nötig, wenn der Messfühler neu eingerichtet wurde">Zertifikat neu lernen</button>
+    </div>
+    <div class="klein" style="margin-top:14px">Alles wird nur auf diesem PC gespeichert (Datei einstellungen.json im Programmordner).</div>
+  </div>
+
+<script>
+// Schmale Leiste am rechten Bildschirmrand
+try {
+  if (window.outerWidth > 520) {
+    const b = 360;
+    window.resizeTo(b, screen.availHeight);
+    window.moveTo((screen.availLeft || 0) + screen.availWidth - b, screen.availTop || 0);
+  }
+} catch {}
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STATUS = { new: "Neu", checking: "In Prüfung", question: "Rückfrage", rejected: "Abgelehnt", approved: "Freigegeben", working: "In Arbeit", accepting: "Abnahme", review: "Review", done: "Fertig", failed: "Fehlgeschlagen" };
+const SCHRITTE = { architecture: "Architektur", implementing: "Umsetzung", verifying: "Tests" };
+const PHASEN = { check: "Prüfen", build: "Bauen", accept: "Abnahme", improve: "Verbessern" };
+const GB = (b) => (b / 1073741824).toFixed(1).replace(".", ",") + " GB";
+const pct = (n) => (Math.round(n * 10) / 10).toString().replace(".", ",") + " %";
+const stufe = (p) => (p >= 90 ? "fehler" : p >= 75 ? "warn" : "");
+let daten = null, sperre = false;
+
+function seit(iso) {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return `vor ${Math.round(s)} s`;
+  if (s < 3600) return `vor ${Math.round(s / 60)} min`;
+  return `vor ${Math.round(s / 3600)} h`;
+}
+function laufzeit(info) {
+  // Docker: "Up 12 minutes", "Up About an hour", "Up 3 hours"
+  const m = /^Up (.+?)( \(.*\))?$/.exec(info || "");
+  if (!m) return info || "";
+  return "seit " + m[1].replace("About an hour", "etwa 1 Stunde").replace("About a minute", "etwa 1 Minute")
+    .replace("Less than a second", "1 Sekunde").replace(/seconds?/, "s").replace(/minutes?/, "min").replace(/hours?/, "h").replace(/days?/, "Tagen").replace(/weeks?/, "Wochen");
+}
+function kurzname(n) {
+  if (/traefik/i.test(n)) return "Traefik";
+  if (/n8n/i.test(n)) return "n8n";
+  return n;
+}
+function modellText(m) {
+  if (!m) return { text: "Claude", or: false };
+  if (m.startsWith("openrouter:")) return { text: "OpenRouter · " + m.slice(11).split("/").pop(), or: true };
+  return { text: "Claude · " + m, or: false };
+}
+function sparkline(werte) {
+  if (!werte.length) return "";
+  const w = 200, h = 34, max = 100;
+  const pts = werte.map((v, i) => [werte.length === 1 ? w : (i / (werte.length - 1)) * w, h - (Math.min(v, max) / max) * (h - 2) - 1]);
+  const linie = pts.map((p) => p.map((x) => x.toFixed(1)).join(",")).join(" ");
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="0,${h} ${linie} ${w},${h}" fill="var(--akzent)" opacity=".12"/>
+    <polyline points="${linie}" fill="none" stroke="var(--akzent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function containerZeile(c) {
+  const ok = c.zustand === "running";
+  const zahlen = ok ? `${c.cpu != null ? pct(c.cpu) : "–"} · ${c.speicherMB != null ? c.speicherMB + " MB" : "–"}` : (c.zustand === "exited" ? "gestoppt" : c.zustand);
+  return `<div class="zeile"><span class="punkt ${ok ? "ok" : "fehler"}"></span><span class="name" title="${esc(c.name)}">${esc(kurzname(c.name))}</span><span class="zahlen">${esc(zahlen)}</span></div>`;
+}
+
+function zeichnen() {
+  if (!daten) return;
+  const d = daten, s = d.sonde, teile = [];
+  const sondeAlt = !d.sondeZeit || Date.now() - new Date(d.sondeZeit) > 30000;
+  const punkt = $("#gesamtPunkt");
+  punkt.className = "punkt " + (d.sondeFehler && sondeAlt ? "fehler" : s ? "ok" : "");
+  $("#zeit").textContent = d.sondeZeit ? seit(d.sondeZeit) : "";
+
+  if (!d.einstellungen.adresse || !d.einstellungen.schluesselGesetzt) {
+    teile.push(`<div class="karte meldung leise">Noch nicht eingerichtet. Unten auf <b>Einstellungen</b> klicken und Adresse und Schlüssel eintragen.</div>`);
+  } else if (d.sondeFehler) {
+    teile.push(`<div class="karte meldung">Server: ${esc(d.sondeFehler)}</div>`);
+  }
+
+  if (s) {
+    const sv = s.server;
+    const memBelegt = sv.speicher.gesamt - sv.speicher.frei, memP = (memBelegt / sv.speicher.gesamt) * 100;
+    const platteBelegt = sv.platte.gesamt - sv.platte.frei, platteP = (platteBelegt / sv.platte.gesamt) * 100;
+    teile.push(`<div class="karte">
+      <div class="cpu"><div><div class="unter" style="margin:0 0 4px">Prozessor</div><div class="gross">${Math.round(sv.cpu)}<small> %</small></div></div>${sparkline(d.cpuVerlauf)}</div>
+      <div class="unter">${sv.kerne} Kerne · Last ${sv.last.map((x) => x.toFixed(2).replace(".", ",")).join(" / ")}</div>
+      <div class="wert"><span>Arbeitsspeicher</span><span>${GB(memBelegt)} von ${GB(sv.speicher.gesamt)}</span></div>
+      <div class="balken"><i class="${stufe(memP)}" style="width:${memP.toFixed(1)}%"></i></div>
+      <div class="wert"><span>Festplatte</span><span>${GB(platteBelegt)} von ${GB(sv.platte.gesamt)}</span></div>
+      <div class="balken"><i class="${stufe(platteP)}" style="width:${platteP.toFixed(1)}%"></i></div>
+    </div>`);
+
+    const best = s.container.filter((c) => c.gruppe === "bestellsystem");
+    const bestOk = best.length && best.every((c) => c.zustand === "running");
+    teile.push(`<h2><span class="punkt ${best.length ? (bestOk ? "ok" : "fehler") : ""}"></span>Bestellsystem<span class="zahl">${best.length ? (bestOk ? "läuft" : "Störung") : "nicht gefunden"}</span></h2>`);
+    if (best.length) teile.push(`<div class="karte">${best.map(containerZeile).join("")}</div>`);
+  }
+
+  // Factory
+  const jobs = s ? s.container.filter((c) => c.job && c.zustand === "running") : [];
+  const issues = d.issues || [];
+  const titelVon = (repo, n) => issues.find((i) => i.repo === repo && i.nummer === n)?.titel ?? "";
+  teile.push(`<h2><span class="punkt ${jobs.length ? "ok puls" : ""}"></span>Factory<span class="zahl">${jobs.length ? (jobs.length === 1 ? "1 Agent arbeitet" : jobs.length + " Agenten arbeiten") : "kein Agent aktiv"}</span></h2>`);
+  for (const c of jobs) {
+    const j = c.job, m = modellText(j.modell);
+    const schritt = j.schritt?.step && SCHRITTE[j.schritt.step];
+    teile.push(`<div class="karte job">
+      <div class="titel"><a href="https://github.com/${esc(j.repo)}/issues/${j.issue}" target="_blank">#${j.issue} ${esc(titelVon(j.repo, j.issue))}</a></div>
+      <div class="etiketten">
+        <span class="chip">${esc(PHASEN[j.phase] ?? j.phase ?? "Lauf")}${schritt ? " · " + esc(schritt) : ""}</span>
+        <span class="chip ${m.or ? "or" : "modell"}">${esc(m.text)}</span>
+      </div>
+      <div class="unter">${esc(laufzeit(c.info))} · ${c.cpu != null ? pct(c.cpu) : "–"} Prozessor · ${c.speicherMB != null ? c.speicherMB + " MB" : "–"}</div>
+    </div>`);
+  }
+  const vorschau = s ? s.container.filter((c) => c.vorschau && c.zustand === "running") : [];
+  for (const c of vorschau) teile.push(`<div class="karte"><div class="zeile"><span class="punkt ok"></span><span class="name">Vorschau zu #${c.vorschau.issue}</span><span class="zahlen">${c.speicherMB != null ? c.speicherMB + " MB" : ""}</span></div></div>`);
+
+  if (d.githubFehler) teile.push(`<div class="karte meldung">GitHub: ${esc(d.githubFehler)}</div>`);
+  if (issues.length) {
+    const lauf = new Set(jobs.map((c) => c.job.repo + "#" + c.job.issue));
+    const mehrereRepos = new Set(issues.map((i) => i.repo)).size > 1;
+    teile.push(`<div class="karte">${issues.map((i) => {
+      const gesperrt = i.geschlossen || i.status === "done";
+      const laeuft = lauf.has(i.repo + "#" + i.nummer);
+      return `<div class="issue ${i.geschlossen ? "zu" : ""}">
+        <div class="t"><a href="${esc(i.url)}" target="_blank"><span class="n">#${i.nummer}</span> ${esc(i.titel)}</a></div>
+        <div class="s"><span class="st ${esc(i.status)}"></span>${esc(i.statusText)}${mehrereRepos ? " · " + esc(i.repo.split("/")[1]) : ""}${laeuft && !gesperrt ? " · Wechsel gilt ab nächstem Lauf" : ""}</div>
+        <div class="schalter ${gesperrt ? "aus" : ""}" role="group" aria-label="Modell für #${i.nummer}">
+          <button data-repo="${esc(i.repo)}" data-nr="${i.nummer}" data-or="0" class="${!i.openrouter ? "an" : ""}" ${gesperrt ? "disabled" : ""} title="Prüfen und Bauen mit Claude">Claude</button>
+          <button data-repo="${esc(i.repo)}" data-nr="${i.nummer}" data-or="1" class="${i.openrouter ? "an or" : ""}" ${gesperrt ? "disabled" : ""} title="Prüfen und Bauen über OpenRouter (Abnahme bleibt bei Claude)">OpenRouter</button>
+        </div>
+      </div>`;
+    }).join("")}
+    <div class="hinweis">Die Abnahme macht immer Claude. Der Schalter setzt nur das Etikett „${esc(d.einstellungen.openrouterLabel)}“ auf GitHub.</div></div>`);
+  } else if (d.einstellungen.githubGesetzt && !d.githubFehler && d.issues) {
+    teile.push(`<div class="karte meldung leise">Keine Factory-Issues offen.</div>`);
+  } else if (!d.einstellungen.githubGesetzt) {
+    teile.push(`<div class="karte meldung leise">Für die Issue-Liste fehlt noch der GitHub-Schlüssel (Einstellungen).</div>`);
+  }
+
+  if (s) {
+    const fac = s.container.filter((c) => c.gruppe === "factory" && !c.job && !c.vorschau);
+    const rest = s.container.filter((c) => c.gruppe === "sonstige").concat(fac);
+    if (rest.length) {
+      const offen = localStorageGet("weitereOffen") === "1";
+      teile.push(`<details id="weitere" ${offen ? "open" : ""}><summary><h2>Weitere Container<span class="zahl">${rest.length}</span></h2></summary><div class="karte">${rest.map(containerZeile).join("")}</div></details>`);
+    }
+  }
+  $("#inhalt").innerHTML = teile.join("");
+  const det = $("#weitere");
+  if (det) det.addEventListener("toggle", () => localStorageSet("weitereOffen", det.open ? "1" : "0"));
+}
+function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+
+async function post(pfad, body) {
+  const r = await fetch(pfad, { method: "POST", headers: { "content-type": "application/json", "x-monitor": "1" }, body: JSON.stringify(body ?? {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.fehler || "Fehler");
+  return j;
+}
+async function holen() {
+  try { const r = await fetch("/daten"); daten = await r.json(); if (!sperre) zeichnen(); }
+  catch { $("#gesamtPunkt").className = "punkt fehler"; $("#zeit").textContent = "Programm beendet"; }
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest(".schalter button");
+  if (!b || b.disabled || b.classList.contains("an")) return;
+  sperre = true;
+  b.parentElement.querySelectorAll("button").forEach((x) => (x.disabled = true));
+  try { await post("/umschalten", { repo: b.dataset.repo, nummer: Number(b.dataset.nr), openrouter: b.dataset.or === "1" }); }
+  catch (err) { alert(err.message); }
+  sperre = false; await holen();
+});
+
+function einstOeffnen() {
+  const e = daten?.einstellungen ?? {};
+  $("#eAdresse").value = e.adresse ?? "";
+  $("#eSchluessel").value = ""; $("#eGithub").value = "";
+  $("#kSchluessel").textContent = e.schluesselGesetzt ? "Gespeichert. Leer lassen, um ihn zu behalten." : "";
+  $("#kGithub").textContent = e.githubGesetzt ? "Gespeichert. Leer lassen, um ihn zu behalten." : "";
+  $("#eRepos").value = (e.repos ?? []).join("\n");
+  $("#ebene").classList.add("offen");
+}
+$("#knopfEinst").onclick = einstOeffnen;
+$("#eAbbrechen").onclick = () => $("#ebene").classList.remove("offen");
+$("#eSpeichern").onclick = async () => {
+  $("#eSpeichern").disabled = true;
+  try {
+    await post("/einstellungen", { adresse: $("#eAdresse").value, schluessel: $("#eSchluessel").value, githubToken: $("#eGithub").value, repos: $("#eRepos").value.split(/\s+/).filter(Boolean) });
+    $("#ebene").classList.remove("offen"); await holen();
+  } catch (err) { alert(err.message); }
+  $("#eSpeichern").disabled = false;
+};
+$("#eZert").onclick = async () => { await post("/einstellungen", { zertifikatNeu: true }); $("#ebene").classList.remove("offen"); await holen(); };
+$("#knopfAus").onclick = async () => { try { await post("/beenden"); } catch {} window.close(); };
+
+holen();
+setInterval(holen, 5000);
+setInterval(() => { if (daten?.sondeZeit) $("#zeit").textContent = seit(daten.sondeZeit); }, 1000);
+</script>
+</body>
+</html>
