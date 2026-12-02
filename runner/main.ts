@@ -32,11 +32,20 @@ export type Config = {
   improve?: { everyDays?: number };
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
   preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
+  /** Modell je Rolle (überschreibt `model`), z. B. { "check": "sonnet", "build": "opus", "accept": "sonnet" } */
+  models?: Partial<Record<Phase | "improve", string>>;
+  /** Rechenkerne pro Agent- und Vorschau-Container (docker --cpus), z. B. "1.5". Standard: keine Grenze */
+  cpus?: string;
+  /**
+   * Aufgaben mit einem bestimmten Label (Standard "einfach") laufen über OpenRouter statt über Claude.
+   * Braucht OPENROUTER_API_KEY in secrets.env. Die Abnahme läuft immer mit Claude, auch wenn sie in `phases` steht.
+   */
+  openrouter?: { model: string; label?: string; phases?: Phase[]; baseUrl?: string };
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
+type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; model?: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
 type Phase = "check" | "build" | "accept";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
@@ -136,9 +145,9 @@ const readJobJson = (path: string, maxBytes = 200_000): any => {
 /** Entfernt Zugangsdaten aus Texten, bevor sie öffentlich in GitHub landen. */
 export function redact(text: string): string {
   return text
-    .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
+    .replace(/sk-(ant|or)-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
-    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
+    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|OPENROUTER_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
 }
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
@@ -279,7 +288,40 @@ async function syncBoard(cfg: Config, url: string, status: string, step?: string
 const containerName = (repo: string, n: number) => `sf-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${n}`;
 const jobDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "jobs", `${repo.replace("/", "__")}__${n}`);
 const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${repo.replace("/", "__")}__${n}`);
-const agentLimits = (cfg: Config) => ["--memory", cfg.containerMemory, "--memory-swap", cfg.containerMemory, "--pids-limit", "4096", "--shm-size", "1g"];
+const cpuLimit = (cfg: Config) => (cfg.cpus ? ["--cpus", cfg.cpus] : []);
+const agentLimits = (cfg: Config) => ["--memory", cfg.containerMemory, "--memory-swap", cfg.containerMemory, "--pids-limit", "4096", "--shm-size", "1g", ...cpuLimit(cfg)];
+
+export type Agent = { model: string; via: "claude" | "openrouter"; env: Record<string, string> };
+
+/**
+ * Welches Modell und welcher Zugang für einen Lauf gilt.
+ * Label (Standard "einfach") + passende Phase + OPENROUTER_API_KEY → OpenRouter. Sonst Claude mit `models[phase]` bzw. `model`.
+ * Die Abnahme bleibt immer bei Claude, damit die unabhängige Kontrolle nicht schwächer wird.
+ */
+export function agentFor(cfg: Config, phase: Phase | "improve", labels: string[], env: Record<string, string | undefined> = process.env): Agent {
+  const or = cfg.openrouter;
+  const orPhases = (or?.phases ?? ["check", "build"]).filter((p) => p !== "accept");
+  const wantsOr = !!or?.model && phase !== "improve" && phase !== "accept" && labels.includes(or.label ?? "einfach") && orPhases.includes(phase);
+  if (wantsOr && env.OPENROUTER_API_KEY) {
+    return {
+      model: or!.model, via: "openrouter",
+      env: {
+        ANTHROPIC_BASE_URL: or!.baseUrl ?? "https://openrouter.ai/api",
+        ANTHROPIC_AUTH_TOKEN: env.OPENROUTER_API_KEY,
+        ANTHROPIC_API_KEY: "",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: or!.model,
+      },
+    };
+  }
+  if (wantsOr) log("openrouter:warning", { warning: "OPENROUTER_API_KEY fehlt in secrets.env, Lauf geht an Claude" });
+  const authVar = env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
+  return { model: cfg.models?.[phase] ?? cfg.model, via: "claude", env: { [authVar]: env[authVar] ?? "" } };
+}
+
+/** Docker-Argumente für die Zugangsdaten: Werte kommen aus der Umgebung, nicht aus der Kommandozeile (leere Werte direkt). */
+export function agentEnvArgs(agent: Agent): string[] {
+  return Object.entries(agent.env).flatMap(([k, v]) => ["-e", v === "" ? `${k}=` : k]);
+}
 
 async function listContainers(): Promise<Container[]> {
   const names = (await docker(["ps", "-a", "--filter", "label=software-factory=1", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
@@ -290,6 +332,7 @@ async function listContainers(): Promise<Container[]> {
       name, repo: info.Config.Labels["sf.repo"], issue: Number(info.Config.Labels["sf.issue"]),
       phase: (info.Config.Labels["sf.phase"] ?? "build") as Phase,
       mode: info.Config.Labels["sf.mode"] ?? "new",
+      model: info.Config.Labels["sf.model"],
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -370,19 +413,20 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await syncBoard(cfg, issue.url, status);
 
   const ghToken = (await gh(["auth", "token"])).trim();
-  const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
+  const agent = agentFor(cfg, phase, issue.labels.map((l) => l.name));
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
+    "--label", `sf.model=${agent.via === "openrouter" ? "openrouter:" : ""}${agent.model}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
-    "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
+    "-e", `MODEL=${agent.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", "GH_TOKEN", ...agentEnvArgs(agent), // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
-  ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, container: name });
+  ], { GH_TOKEN: ghToken, ...agent.env });
+  log("job:started", { repo, issue: issue.number, phase, mode, container: name, model: agent.model, via: agent.via });
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
@@ -447,7 +491,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model,
+    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? cfg.model,
   }) + "\n");
 
   if (ended) {
@@ -569,7 +613,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
       "--label", "sf.preview=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issueNr}`,
       "--label", `sf.sha=${pr.sha}`, "--label", `sf.slot=${slot}`,
       "-p", `127.0.0.1:${INTERNAL_PORT(slot)}:3000`,
-      "--memory", cfg.preview.memory ?? "1500m", "--pids-limit", "2048",
+      "--memory", cfg.preview.memory ?? "1500m", "--pids-limit", "2048", ...cpuLimit(cfg),
       "-v", `${src}/app:/app`, "--entrypoint", "/factory/preview.sh", image]);
     changed = true;
     const link = previewLink(cfg, slot);
@@ -629,12 +673,12 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   if (!existsSync(metrics)) writeFileSync(metrics, "");
   chownSync(work, CONTAINER_UID, CONTAINER_UID);
   const ghToken = (await gh(["auth", "token"])).trim();
-  const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
+  const agent = agentFor(cfg, "improve", []);
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${cfg.model}`, "-e", "GH_TOKEN", "-e", authVar,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${agent.model}`, "-e", "GH_TOKEN", ...agentEnvArgs(agent),
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
-    "--entrypoint", "/factory/improve.sh", cfg.image], { GH_TOKEN: ghToken });
+    "--entrypoint", "/factory/improve.sh", cfg.image], { GH_TOKEN: ghToken, ...agent.env });
   log("improve:started", { repo: cfg.factoryRepo });
 }
 
