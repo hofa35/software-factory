@@ -234,7 +234,7 @@ function zeichnen() {
   const vorschau = s ? s.container.filter((c) => c.vorschau && c.zustand === "running") : [];
   for (const c of vorschau) teile.push(`<div class="karte"><div class="zeile"><span class="punkt ok"></span><span class="name">Vorschau zu #${c.vorschau.issue}</span><span class="zahlen">${c.speicherMB != null ? c.speicherMB + " MB" : ""}</span></div></div>`);
 
-  if (d.githubFehler) teile.push(`<div class="karte meldung">GitHub: ${esc(d.githubFehler)}</div>`);
+  if (d.githubFehler && d.einstellungen.githubGesetzt) teile.push(`<div class="karte meldung">GitHub: ${esc(d.githubFehler)}</div>`);
   if (issues.length) {
     const lauf = new Set(jobs.map((c) => c.job.repo + "#" + c.job.issue));
     const mehrereRepos = new Set(issues.map((i) => i.repo)).size > 1;
