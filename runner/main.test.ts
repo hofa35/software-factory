@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
-  reworksSinceApproval, setFactoryLogin, writeJobFile, agentFor, agentEnvArgs, type Config,
+  reworksSinceApproval, setFactoryLogin, writeJobFile, agentFor, agentEnvArgs, limitPause, type Config,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
@@ -145,7 +145,7 @@ test("factory-verify: grün nur, wenn alle Checks bestehen", () => {
 
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
 
-import { finish } from "./main.ts";
+import { finish, getState } from "./main.ts";
 
 type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
@@ -165,8 +165,7 @@ let headSha = "abc1234";
   },
 };
 
-async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string) {
-  const config = cfg();
+async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, config = cfg()) {
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
   for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content);
@@ -175,7 +174,7 @@ async function finishRun(phase: "check" | "build" | "accept", files: Record<stri
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason);
   const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
   const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
-  return { metric, failedComment, dir };
+  return { metric, failedComment, dir, config };
 }
 const result = (extra = {}) => JSON.stringify({ type: "result", result: "fertig", num_turns: 3, ...extra }) + "\n";
 
@@ -227,6 +226,35 @@ test("Fehlerkommentar enthält keine Server-Dateien und keine Tokens", async () 
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 1 });
   const posted = calls.map((x) => x.stdin).join("\n");
   assert.ok(!posted.includes("GEHEIM"));
+});
+
+// ---------- Nutzungslimit: pausieren und allein weitermachen ----------
+
+test("limitPause erkennt das Nutzungslimit und nutzt den Zeitstempel", () => {
+  const now = Date.parse("2026-12-03T01:00:00Z");
+  const ts = Math.floor(Date.parse("2026-12-03T03:00:00Z") / 1000);
+  assert.equal(limitPause(`Claude AI usage limit reached|${ts}`, now), ts * 1000 + 120_000);
+  assert.equal(limitPause("You've hit your limit · resets 3am", now, 45), now + 45 * 60_000);
+  assert.equal(limitPause("API Error: 429 rate_limit_error", now), now + 30 * 60_000);
+  assert.equal(limitPause("Type error in Ablage.tsx", now), null);
+});
+
+test("Lauf am Nutzungslimit wird pausiert statt als Fehler gemeldet", async () => {
+  const r = await finishRun("build", { "status.json": '{"status":"working"}', "claude.jsonl": result({ is_error: true, result: "Claude AI usage limit reached|9999999999" }) }, 1);
+  assert.ok(r.failedComment.includes("Nutzungslimit erreicht"));
+  assert.ok(r.failedComment.includes("automatisch weiter"));
+  const st = getState(r.config, "a/b", 7);
+  assert.equal(st.pausedPhase, "build");
+  assert.ok((st.pausedUntil ?? 0) > Date.now());
+  assert.equal(st.limitResumes, 1);
+});
+
+test("Nach zu vielen Limit-Pausen gibt es einen normalen Fehlerkommentar", async () => {
+  const config = cfg();
+  mkdirSync(join(config.dataDir, "state"), { recursive: true });
+  writeFileSync(join(config.dataDir, "state", "a__b__7.json"), JSON.stringify({ limitResumes: 12 }));
+  const r = await finishRun("build", { "status.json": '{"status":"working"}', "claude.jsonl": result({ is_error: true, result: "usage limit reached" }) }, 1, undefined, config);
+  assert.ok(r.failedComment.includes("ohne gültiges Ergebnis"));
 });
 
 // ---------- Modell je Rolle und OpenRouter ----------
