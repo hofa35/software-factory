@@ -157,9 +157,20 @@ function laufzeit(info) {
     .replace("Less than a second", "1 Sekunde").replace(/seconds?/, "s").replace(/minutes?/, "min").replace(/hours?/, "h").replace(/days?/, "Tagen").replace(/weeks?/, "Wochen");
 }
 function kurzname(n) {
-  if (/traefik/i.test(n)) return "Traefik";
-  if (/n8n/i.test(n)) return "n8n";
+  if (/^traefik(-traefik)?-\d+$/i.test(n)) return "Traefik";
+  // "n8n-with-ai-assistant-ivuc-n8n-1" → "n8n", "...-ivuc-postgres-1" → "postgres"
+  const m = /^n8n-with-ai-assistant-[a-z0-9]+-(.+?)(-\d+)?$/i.exec(n);
+  if (m) return m[1];
   return n;
+}
+// Planmäßig beendet = mit Code 0 beendet (z. B. Einrichtungs-Container, der nur einmal beim Start läuft)
+const planmaessig = (c) => c.zustand === "exited" && /^Exited \(0\)/.test(c.info || "");
+const gestoertC = (c) => c.zustand !== "running" && !planmaessig(c);
+function zustandText(c) {
+  if (planmaessig(c)) return "beendet (planmäßig)";
+  const code = /^Exited \((\d+)\)/.exec(c.info || "");
+  if (code) return `gestoppt (Fehler ${code[1]})`;
+  return c.zustand;
 }
 function modellText(m) {
   if (!m) return { text: "Claude", or: false };
@@ -177,8 +188,8 @@ function sparkline(werte) {
 }
 function containerZeile(c) {
   const ok = c.zustand === "running";
-  const zahlen = ok ? `${c.cpu != null ? pct(c.cpu) : "–"} · ${c.speicherMB != null ? c.speicherMB + " MB" : "–"}` : (c.zustand === "exited" ? "gestoppt" : c.zustand);
-  return `<div class="zeile"><span class="punkt ${ok ? "ok" : "fehler"}"></span><span class="name" title="${esc(c.name)}">${esc(kurzname(c.name))}</span><span class="zahlen">${esc(zahlen)}</span></div>`;
+  const zahlen = ok ? `${c.cpu != null ? pct(c.cpu) : "–"} · ${c.speicherMB != null ? c.speicherMB + " MB" : "–"}` : zustandText(c);
+  return `<div class="zeile"><span class="punkt ${ok ? "ok" : planmaessig(c) ? "" : "fehler"}"></span><span class="name" title="${esc(c.name)}">${esc(kurzname(c.name))}</span><span class="zahlen">${esc(zahlen)}</span></div>`;
 }
 
 function zeichnen() {
@@ -209,7 +220,7 @@ function zeichnen() {
     </div>`);
 
     const best = s.container.filter((c) => c.gruppe === "bestellsystem");
-    const bestOk = best.length && best.every((c) => c.zustand === "running");
+    const bestOk = best.length && !best.some(gestoertC);
     teile.push(`<h2><span class="punkt ${best.length ? (bestOk ? "ok" : "fehler") : ""}"></span>Bestellsystem<span class="zahl">${best.length ? (bestOk ? "läuft" : "Störung") : "nicht gefunden"}</span></h2>`);
     if (best.length) teile.push(`<div class="karte">${best.map(containerZeile).join("")}</div>`);
   }
