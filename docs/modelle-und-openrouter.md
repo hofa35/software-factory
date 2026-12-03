@@ -54,3 +54,15 @@ Optional, z. B. `"effort": "high"` (Werte: `low`, `medium`, `high`, `max`). Die 
 ```bash
 cd /etc/software-factory && jq '.openrouter.effort="high"' config.json > c.tmp && mv c.tmp config.json
 ```
+
+## Nutzungslimit: automatisch weitermachen (`limit`)
+
+Bricht ein Lauf ab, weil das Nutzungslimit (oder ein Rate-Limit, HTTP 429) erreicht ist, wertet die Factory das nicht als Fehler. Sie schreibt ins Issue „⏸️ Nutzungslimit erreicht – macht ab HH:MM Uhr automatisch weiter“ und setzt dieselbe Phase danach allein fort. Nennt die Meldung eine Uhrzeit (Zeitstempel), gilt diese plus 2 Minuten, sonst wird `waitMinutes` gewartet und dann erneut versucht.
+
+Optional in der Config (Standardwerte):
+
+```json
+"limit": { "waitMinutes": 30, "maxResumes": 12, "timezone": "Europe/Berlin" }
+```
+
+Nach `maxResumes` Pausen am Stück gibt es den normalen Fehlerkommentar (Schutz vor Endlosschleifen). Ein Kommentar des Menschen startet wie bisher sofort neu.

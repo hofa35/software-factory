@@ -30,6 +30,8 @@ export type Config = {
   factoryRepo?: string;
   /** Verbesserungs-Lauf automatisch alle X Tage (zusätzlich zu `factory-improve`). Standard: aus */
   improve?: { everyDays?: number };
+  /** Nutzungslimit: so lange warten, wenn die Meldung keine Uhrzeit nennt (Minuten), und höchstens so oft automatisch weitermachen. */
+  limit?: { waitMinutes?: number; maxResumes?: number; timezone?: string };
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
   preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
   /** Modell je Rolle (überschreibt `model`), z. B. { "check": "sonnet", "build": "opus", "accept": "sonnet" } */
@@ -152,7 +154,7 @@ export function redact(text: string): string {
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
-type IssueState = { lostRetries?: number };
+type IssueState = { lostRetries?: number; pausedUntil?: number; pausedPhase?: Phase; limitResumes?: number };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -451,6 +453,21 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   return null;
 }
 
+/**
+ * Erkennt in der Ausgabe eines Laufs, dass das Nutzungslimit (oder ein Rate-Limit) erreicht wurde.
+ * Liefert den Zeitpunkt (ms), ab dem die Factory automatisch weitermacht, sonst null.
+ * Nennt die Meldung einen Unix-Zeitstempel („…limit reached|1733212345“), gilt dieser (+2 Min Puffer), sonst `waitMinutes`.
+ */
+export function limitPause(text: string, now: number, waitMinutes = 30): number | null {
+  if (!/usage limit|hit your limit|limit reached|rate[ _-]?limit|too many requests|\b429\b/i.test(text)) return null;
+  const m = text.match(/limit[^|\n]{0,40}\|\s*(\d{10})\b/i);
+  if (m) {
+    const t = Number(m[1]) * 1000 + 2 * 60_000;
+    if (t > now && t - now < 24 * 3600_000) return t;
+  }
+  return now + waitMinutes * 60_000;
+}
+
 /** Wertet einen beendeten Container aus und räumt ihn weg. `reason` = Grund, warum der Runner ihn beendet hat. */
 async function finish(cfg: Config, c: Container, reason?: string) {
   const dir = jobDir(cfg, c.repo, c.issue);
@@ -496,8 +513,22 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? cfg.model,
   }) + "\n");
 
+  const st = getState(cfg, c.repo, c.issue);
+  const limitText = [typeof result.result === "string" ? result.result : "", tail.slice(-20_000), readJobFile(join(dir, "claude.err"), 20_000) ?? ""].join("\n");
+  const pause = ended ? null : limitPause(limitText, Date.now(), cfg.limit?.waitMinutes ?? 30);
+  const maxResumes = cfg.limit?.maxResumes ?? 12;
   if (ended) {
     setState(cfg, c.repo, c.issue, {});
+  } else if (pause && (st.limitResumes ?? 0) < maxResumes) {
+    // Nutzungslimit: nicht als Fehler werten, sondern pausieren und später allein weitermachen
+    setState(cfg, c.repo, c.issue, { ...st, pausedUntil: pause, pausedPhase: c.phase, limitResumes: (st.limitResumes ?? 0) + 1 });
+    const um = new Date(pause).toLocaleString("de-DE", { timeZone: cfg.limit?.timezone ?? "Europe/Berlin", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
+    log("job:paused", { repo: c.repo, issue: c.issue, phase: c.phase, until: new Date(pause).toISOString() });
+    const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
+    await setStage(c.repo, issue, "failed");
+    await syncBoard(cfg, issue.url, "failed");
+    await comment(c.repo, c.issue, `failed:${c.phase}`,
+      `### ⏸️ Nutzungslimit erreicht\n\nDie Factory macht **ab ${um} Uhr automatisch weiter** (Versuch ${(st.limitResumes ?? 0) + 1} von ${maxResumes}). Du musst nichts tun.`);
   } else {
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
@@ -766,6 +797,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (answered && current === "question") { phase = (marker?.phase as Phase) ?? "check"; mode = "answer"; }
     else if (answered && current === "rejected") { phase = "check"; mode = "answer"; }
     else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
+    else if (current === "failed" && (() => { const p = getState(cfg, repo, issue.number).pausedUntil; return !!p && Date.now() >= p; })()) {
+      // Nach dem Nutzungslimit: Pause vorbei → dieselbe Phase fortsetzen
+      const st = getState(cfg, repo, issue.number);
+      phase = st.pausedPhase ?? (marker?.phase as Phase) ?? "build"; mode = "retry";
+    }
     else if (answered && current === "review") {
       prUrl = (await findPr(repo, issue.number, "open"))?.url;
       if (prUrl) { phase = "build"; mode = "change-request"; }
@@ -773,6 +809,10 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
+    { // Eine Pause wegen Nutzungslimit ist mit diesem Start erledigt (auch wenn der Mensch vorher geantwortet hat)
+      const st = getState(cfg, repo, issue.number);
+      if (st.pausedUntil) { setState(cfg, repo, issue.number, { ...st, pausedUntil: undefined }); log("job:resumed", { repo, issue: issue.number, phase }); }
+    }
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
 
     if (phase === "accept") {
@@ -851,6 +891,6 @@ async function main() {
   }
 }
 
-export { finish, tick }; // für Tests
+export { finish, tick, getState }; // für Tests
 
 if ((import.meta as any).main) main();
