@@ -309,3 +309,32 @@ test("redact entfernt auch OpenRouter-Keys", () => {
   assert.ok(!redact("key sk-or-v1-abc123 und OPENROUTER_API_KEY=geheim").includes("abc123"));
   assert.ok(!redact("OPENROUTER_API_KEY=geheim").includes("geheim"));
 });
+
+// ---------- Job-Image neu bauen, wenn es fehlt ----------
+import { ensureImage, FACTORY_DIR } from "./main.ts";
+
+test("ensureImage: vorhandenes Image wird nicht neu gebaut", async () => {
+  const calls: string[][] = [];
+  const ok = await ensureImage({ image: "software-factory-job:latest" } as any, async (a) => { calls.push(a); return "[]"; });
+  assert.equal(ok, true);
+  assert.deepEqual(calls.map((c) => c[0]), ["image"]);
+});
+
+test("ensureImage: fehlendes Image wird aus image/Dockerfile neu gebaut", async () => {
+  const calls: string[][] = [];
+  const ok = await ensureImage({ image: "software-factory-job:latest" } as any, async (a) => {
+    calls.push(a);
+    if (a[0] === "image") throw new Error("No such image");
+    return "sha256:abc";
+  });
+  assert.equal(ok, true);
+  assert.equal(calls[1][0], "build");
+  assert.ok(calls[1].includes("software-factory-job:latest"));
+  assert.ok(calls[1].includes(join(FACTORY_DIR, "image", "Dockerfile")));
+  assert.equal(calls[1].at(-1), FACTORY_DIR);
+});
+
+test("ensureImage: scheitert der Bau, meldet es false", async () => {
+  const ok = await ensureImage({ image: "x:latest" } as any, async () => { throw new Error("kaputt"); });
+  assert.equal(ok, false);
+});

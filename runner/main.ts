@@ -7,7 +7,7 @@ import {
   appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export type Config = {
   repos: string[];
@@ -830,6 +830,28 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
 }
 
+// ---------- Job-Image ----------
+// Ein Aufräumbefehl von Docker (z. B. `docker image prune -a`) kann das Job-Image löschen, weil es nur während
+// eines Laufs benutzt wird. Dann scheitert jeder Lauf mit „Unable to find image“. Deshalb vor dem Start eines
+// Laufs prüfen und das Image bei Bedarf aus dem Factory-Ordner neu bauen.
+
+/** Factory-Ordner (enthält image/Dockerfile): eine Ebene über runner/. */
+export const FACTORY_DIR = dirname(dirname(new URL(import.meta.url).pathname));
+
+/** Baut das Job-Image neu, wenn es fehlt. Gibt true zurück, wenn das Image danach vorhanden ist. */
+export async function ensureImage(cfg: Config, dockerFn: (args: string[], env?: Record<string, string>, timeoutMs?: number) => Promise<string> = docker): Promise<boolean> {
+  try { await dockerFn(["image", "inspect", cfg.image]); return true; } catch {}
+  log("image:missing", { image: cfg.image, dir: FACTORY_DIR });
+  try {
+    await dockerFn(["build", "-q", "-t", cfg.image, "-f", join(FACTORY_DIR, "image", "Dockerfile"), FACTORY_DIR], undefined, 30 * 60_000);
+    log("image:rebuilt", { image: cfg.image });
+    return true;
+  } catch (e) {
+    log("image:error", { image: cfg.image, error: String(e).slice(0, 600) });
+    return false;
+  }
+}
+
 async function tick(cfg: Config) {
   let containers = await listContainers();
 
@@ -851,6 +873,8 @@ async function tick(cfg: Config) {
   containers = (await listContainers()).filter((c) => c.running);
   const improving = await improveRunning(cfg);
   const slots = { free: cfg.maxParallel - containers.length - (improving ? 1 : 0) };
+  // Ohne Job-Image keinen Lauf starten (sonst gelten die Läufe als „verloren“ und landen in failed)
+  if (slots.free > 0 && !(await ensureImage(cfg))) slots.free = 0;
 
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
   for (const repo of cfg.repos) {
@@ -871,6 +895,7 @@ async function main() {
   if (process.env.CLAUDE_CODE_OAUTH_TOKEN && process.env.ANTHROPIC_API_KEY) {
     log("config:warning", { warning: "Beide Login-Arten gesetzt. Es wird nur CLAUDE_CODE_OAUTH_TOKEN an die Jobs gegeben." });
   }
+  await ensureImage(cfg);
   CONTAINER_UID = Number((await docker(["run", "--rm", "--entrypoint", "id", cfg.image, "-u"])).trim());
   FACTORY_LOGIN = (await gh(["api", "user", "--jq", ".login"])).trim();
   await initBoard(cfg);
